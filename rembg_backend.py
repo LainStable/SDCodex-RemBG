@@ -277,15 +277,34 @@ def apply_matte_refinements(cutout_img, threshold=0.85, erosion=0.0, feather=0.0
 
 @rembg_bp.get("/status")
 def rembg_status():
-    cuda_avail = False
-    device_name = "CPU"
+    available_providers = []
     try:
-        import torch
-        cuda_avail = torch.cuda.is_available()
-        if cuda_avail:
-            device_name = torch.cuda.get_device_name(0)
+        import onnxruntime as ort
+        available_providers = ort.get_available_providers()
     except Exception:
         pass
+
+    model_providers = {}
+    for name, session in _sessions.items():
+        inner_session = getattr(session, "inner_session", None)
+        try:
+            model_providers[name] = inner_session.get_providers()
+        except Exception:
+            model_providers[name] = []
+
+    cuda_available = "CUDAExecutionProvider" in available_providers
+    cuda_in_use = any(
+        "CUDAExecutionProvider" in providers
+        for providers in model_providers.values()
+    )
+    if cuda_in_use:
+        device_name = "NVIDIA GPU (CUDA)"
+    elif cuda_available and not model_providers:
+        device_name = "CUDA provider listed · no model loaded"
+    elif cuda_available:
+        device_name = "CUDA available · current model on CPU"
+    else:
+        device_name = "CPU"
 
     try:
         import rembg  # noqa: F401
@@ -295,7 +314,10 @@ def rembg_status():
     return jsonify({
         "engine": "BiRefNet / RemBG Neural Matting",
         "device": device_name,
-        "cuda": cuda_avail,
+        "cuda": cuda_in_use,
+        "cuda_available": cuda_available,
+        "execution_providers": available_providers,
+        "active_model_providers": model_providers,
         "active_models": list(_sessions.keys()),
         "rembg_available": rembg_available,
         "input_dir": get_input_dir(),

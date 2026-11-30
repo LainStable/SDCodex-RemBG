@@ -3,6 +3,7 @@
 import base64
 import io
 import json
+import logging
 import mimetypes
 import os
 import re
@@ -19,6 +20,7 @@ from PIL import Image, ImageFilter, ImageOps
 import numpy as np
 
 rembg_bp = Blueprint("rembg_bp", __name__, url_prefix="/rembg/api")
+logger = logging.getLogger(__name__)
 
 
 def _core_session_missing() -> bool:
@@ -46,6 +48,7 @@ _sessions = {}
 _session_errors = {}
 _model_cache_warning = ""
 _session_lock = threading.Lock()
+_onnx_runtime_preloaded = False
 
 # Batch state
 _batch_lock = threading.Lock()
@@ -125,6 +128,23 @@ def _is_out_of_space(exc):
     return "no space left" in text or "errno 28" in text
 
 
+def _preload_onnx_runtime_libraries():
+    """Load pip-installed CUDA/cuDNN libraries before creating ONNX sessions."""
+    global _onnx_runtime_preloaded
+    if _onnx_runtime_preloaded:
+        return
+    import onnxruntime as ort
+    preload = getattr(ort, "preload_dlls", None)
+    if callable(preload):
+        try:
+            # CUDA 13 wheels keep their runtime libraries in NVIDIA site
+            # packages; ONNX Runtime needs them loaded before session setup.
+            preload()
+        except Exception as exc:
+            logger.warning("Could not preload ONNX Runtime CUDA libraries: %s", exc)
+    _onnx_runtime_preloaded = True
+
+
 def _fallback_cache_dir():
     """A model cache on a volume that still has room.
 
@@ -167,6 +187,7 @@ def get_model_session(model_name):
             return _sessions[target_name], target_name
         try:
             get_model_cache_dir()
+            _preload_onnx_runtime_libraries()
             from rembg import new_session
             sess = new_session(target_name)
             _sessions[target_name] = sess
@@ -179,6 +200,7 @@ def get_model_session(model_name):
             if fallback:
                 try:
                     os.environ["U2NET_HOME"] = fallback
+                    _preload_onnx_runtime_libraries()
                     from rembg import new_session
                     sess = new_session(target_name)
                     _sessions[target_name] = sess

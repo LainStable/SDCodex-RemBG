@@ -18,8 +18,10 @@ The plugin is split across two Python modules:
 
 ### GPU execution
 
-- `requirements.txt` installs `rembg[gpu]`; RemBG selects ONNX Runtime's CUDA
-  provider when available and otherwise can fall back to CPU.
+- `requirements.txt` installs `rembg[gpu]` plus ONNX Runtime's CUDA/cuDNN
+  runtime packages; `_preload_onnx_runtime_libraries` loads those libraries
+  before session creation. RemBG selects CUDA when available and can fall back
+  to CPU if provider initialization fails.
 - Docker hosts need a working NVIDIA driver and NVIDIA Container Toolkit. The
   optional core `docker-compose.gpu.yml` overlay requests GPU devices without
   changing the default or development compose stack.

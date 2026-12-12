@@ -664,16 +664,18 @@ tailwind.config = { darkMode: "class", theme: { extend: { colors: {
   dom.selectModel.addEventListener('change', updateModelSource);
   updateModelSource();
 
-  async function loadStatus() {
+  async function loadStatus(refreshOnly = false) {
     try {
-      const res = await fetch('/rembg/api/status');
+      const res = await fetch('/rembg/api/status', { cache: 'no-store' });
       const d = await parseApiJson(res, 'Status check');
       if (!res.ok) throw new Error(d.error || `Status request failed (HTTP ${res.status})`);
       dom.telEngine.textContent = d.engine || 'RemBG';
       dom.telEngineDot.className = `w-2 h-2 rounded-full ${d.rembg_available ? 'bg-status-active' : 'bg-status-alert'}`;
       dom.telDevice.textContent = d.device || 'CPU';
-      dom.statReady.textContent = d.rembg_available ? 'Engine Ready' : 'Engine Unavailable';
-      dom.statReady.className = d.rembg_available ? 'text-status-active' : 'text-status-alert';
+      if (!refreshOnly) {
+        dom.statReady.textContent = d.rembg_available ? 'Engine Ready' : 'Engine Unavailable';
+        dom.statReady.className = d.rembg_available ? 'text-status-active' : 'text-status-alert';
+      }
       if (d.output_dir) dom.outDestDir.value = d.output_dir;
     } catch(e) {
       console.error(e);
@@ -918,6 +920,7 @@ tailwind.config = { darkMode: "class", theme: { extend: { colors: {
 
       dom.statDims.textContent = `${data.width} × ${data.height} px`;
       dom.statTime.textContent = `${data.inference_ms} ms`;
+      if (data.device) dom.telDevice.textContent = data.device;
       dom.statReady.textContent = 'Alpha Matte Extracted';
       dom.statReady.className = 'text-status-active font-semibold';
       dom.btnExportAlpha.disabled = false;
@@ -1437,6 +1440,7 @@ tailwind.config = { darkMode: "class", theme: { extend: { colors: {
       const d = await parseApiJson(res, 'Batch status');
       if (!res.ok) throw new Error(d.error || `Batch status failed (HTTP ${res.status})`);
       renderBatchProgress(d);
+      void loadStatus(true);
       if (d.running) batchPollTimer = window.setTimeout(pollBatchStatus, 1500);
     } catch (e) {
       console.error(e);

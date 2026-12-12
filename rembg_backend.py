@@ -446,8 +446,8 @@ def _finalize_cutout(
 #  Endpoints
 # --------------------------------------------------------------------------- #
 
-@rembg_bp.get("/status")
-def rembg_status():
+def _device_status():
+    """Return active ONNX Runtime provider and CUDA status across loaded sessions."""
     available_providers = []
     try:
         import onnxruntime as ort
@@ -477,6 +477,18 @@ def rembg_status():
     else:
         device_name = "CPU"
 
+    return {
+        "device": device_name,
+        "cuda": cuda_in_use,
+        "cuda_available": cuda_available,
+        "execution_providers": available_providers,
+        "active_model_providers": model_providers,
+    }
+
+
+@rembg_bp.get("/status")
+def rembg_status():
+    dev = _device_status()
     try:
         import rembg  # noqa: F401
         rembg_available = True
@@ -484,11 +496,7 @@ def rembg_status():
         rembg_available = False
     return jsonify({
         "engine": "BiRefNet / RemBG Neural Matting",
-        "device": device_name,
-        "cuda": cuda_in_use,
-        "cuda_available": cuda_available,
-        "execution_providers": available_providers,
-        "active_model_providers": model_providers,
+        **dev,
         "active_models": list(_sessions.keys()),
         "rembg_available": rembg_available,
         "input_dir": get_input_dir(),
@@ -634,12 +642,15 @@ def process_image():
     mask_url = pil_to_base64(mask_img, fmt="PNG")
     orig_url = pil_to_base64(input_pil, fmt="PNG")
 
+    dev = _device_status()
     return jsonify({
         "ok": True,
         "width": orig_width,
         "height": orig_height,
         "inference_ms": t_ms,
         "model": actual_model,
+        "device": dev["device"],
+        "cuda": dev["cuda"],
         "image": preview_url,
         "mask": mask_url,
         "original": orig_url,

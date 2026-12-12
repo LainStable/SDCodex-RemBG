@@ -1,5 +1,6 @@
 """SDCodex-RemBG backend — high-precision neural background removal and replacement."""
 
+import ast
 import base64
 import io
 import json
@@ -7,6 +8,7 @@ import logging
 import mimetypes
 import os
 import re
+import shlex
 import shutil
 import tempfile
 import threading
@@ -145,6 +147,29 @@ def _preload_onnx_runtime_libraries():
     _onnx_runtime_preloaded = True
 
 
+def _log_session_providers(model_name, sess):
+    """Log when an ONNX session falls back to CPU despite CUDA being listed."""
+    inner = getattr(sess, "inner_session", None)
+    if inner is None:
+        return
+    try:
+        active = inner.get_providers()
+    except Exception:
+        return
+    try:
+        import onnxruntime as ort
+        available = ort.get_available_providers()
+    except Exception:
+        available = []
+    if "CUDAExecutionProvider" in available and "CUDAExecutionProvider" not in active:
+        logger.warning(
+            "RemBG model '%s' fell back to %s even though CUDAExecutionProvider is listed; "
+            "verify NVIDIA GPU access and CUDA 13/cuDNN 9 runtime libraries.",
+            model_name,
+            active,
+        )
+
+
 def _fallback_cache_dir():
     """A model cache on a volume that still has room.
 
@@ -190,6 +215,7 @@ def get_model_session(model_name):
             _preload_onnx_runtime_libraries()
             from rembg import new_session
             sess = new_session(target_name)
+            _log_session_providers(target_name, sess)
             _sessions[target_name] = sess
             _session_errors.pop(target_name, None)
             return sess, target_name
@@ -203,6 +229,7 @@ def get_model_session(model_name):
                     _preload_onnx_runtime_libraries()
                     from rembg import new_session
                     sess = new_session(target_name)
+                    _log_session_providers(target_name, sess)
                     _sessions[target_name] = sess
                     _session_errors.pop(target_name, None)
                     global _model_cache_warning
@@ -291,6 +318,128 @@ def apply_matte_refinements(cutout_img, threshold=0.85, erosion=0.0, feather=0.0
         b = Image.fromarray(arr_rgb[..., 2])
 
     return Image.merge("RGBA", (r, g, b, a))
+
+
+_RESERVED_REMOVE_KWARGS = {"data", "session", "force_return_bytes"}
+_VITMATTE_MODELS = {
+    "small-distinctions-646",
+    "small-composition-1k",
+    "base-distinctions-646",
+    "base-composition-1k",
+}
+
+
+def _parse_arg_value(raw_val):
+    lowered = raw_val.lower()
+    if lowered == "true":
+        return True
+    if lowered == "false":
+        return False
+    if lowered == "none":
+        return None
+    try:
+        return ast.literal_eval(raw_val)
+    except Exception:
+        return raw_val
+
+
+def _parse_extra_arguments(raw_args):
+    """Parse optional extra kwargs for rembg.remove() from a JSON object or key=value string."""
+    if not raw_args:
+        return {}
+    if isinstance(raw_args, dict):
+        return {str(k): v for k, v in raw_args.items() if str(k) not in _RESERVED_REMOVE_KWARGS}
+    if not isinstance(raw_args, str):
+        raise ValueError("arguments must be a string or JSON object")
+    text = raw_args.strip()
+    if not text:
+        return {}
+    if text.startswith("{"):
+        parsed = json.loads(text)
+        if not isinstance(parsed, dict):
+            raise ValueError("arguments JSON must be an object")
+        return {str(k): v for k, v in parsed.items() if str(k) not in _RESERVED_REMOVE_KWARGS}
+    extra = {}
+    for token in shlex.split(text.replace(",", " ")):
+        if "=" not in token:
+            raise ValueError(f"Invalid argument '{token}'; expected key=value or JSON object")
+        key, val = token.split("=", 1)
+        key = key.strip().lstrip("-")
+        if not key or key in _RESERVED_REMOVE_KWARGS:
+            continue
+        extra[key] = _parse_arg_value(val.strip())
+    return extra
+
+
+def _clamp_byte(value, default):
+    if value is None or value == "":
+        return default
+    return max(0, min(255, int(value)))
+
+
+def _parse_rembg_options(data):
+    """Extract rembg.remove() parameters shared by single-image and batch processing."""
+    vitmatte_model = str(data.get("vitmatte_model") or "").strip() or None
+    if vitmatte_model and vitmatte_model not in _VITMATTE_MODELS:
+        raise ValueError(f"Unknown vitmatte_model '{vitmatte_model}'")
+    opts = {
+        "alpha_matting": bool(data.get("alpha_matting", False)),
+        "alpha_matting_foreground_threshold": _clamp_byte(
+            data.get("alpha_matting_foreground_threshold"), 240
+        ),
+        "alpha_matting_background_threshold": _clamp_byte(
+            data.get("alpha_matting_background_threshold"), 10
+        ),
+        "alpha_matting_erode_size": _clamp_byte(
+            data.get("alpha_matting_erode_size"), 10
+        ),
+        "only_mask": bool(data.get("only_mask", False)),
+        "post_process_mask": bool(data.get("post_process_mask", False)),
+        "decontaminate": bool(data.get("decontaminate", False)),
+        "vitmatte": bool(data.get("vitmatte", False)),
+    }
+    if vitmatte_model:
+        opts["vitmatte_model"] = vitmatte_model
+    extra = _parse_extra_arguments(data.get("arguments"))
+    for k, v in extra.items():
+        opts[k] = v
+    return opts
+
+
+def _finalize_cutout(
+    cutout,
+    target_mode="transparent",
+    output_format="png",
+    bgcolor="#0F131C",
+    threshold=0.85,
+    erosion=-0.5,
+    feather=1.5,
+    despill=True,
+    only_mask=False,
+):
+    """Apply matte refinements and target compositing; returns (final_img, mask_img)."""
+    if only_mask:
+        mask_img = cutout.convert("RGB")
+        return mask_img, mask_img
+
+    refined = apply_matte_refinements(
+        cutout,
+        threshold=threshold,
+        erosion=erosion,
+        feather=feather,
+        despill=despill,
+    )
+    alpha_channel = refined.getchannel("A")
+    mask_img = Image.merge("RGB", (alpha_channel, alpha_channel, alpha_channel))
+
+    if output_format == "mask" or target_mode == "mask":
+        final_img = mask_img
+    elif target_mode in ("color", "composite"):
+        bg = Image.new("RGBA", refined.size, hex_to_rgb(bgcolor) + (255,))
+        final_img = Image.alpha_composite(bg, refined)
+    else:
+        final_img = refined
+    return final_img, mask_img
 
 
 # --------------------------------------------------------------------------- #
@@ -432,43 +581,33 @@ def process_image():
     feather = float(data.get("feather", 1.5)) if data.get("feather") is not None else 1.5
     despill = bool(data.get("despill", True))
 
+    try:
+        remove_opts = _parse_rembg_options(data)
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        return jsonify({"ok": False, "error": f"Invalid RemBG options: {exc}"}), 400
+
     # Neural Background Removal
     try:
         from rembg import remove
         sess, actual_model = get_model_session(model_name)
-        kwargs = {}
         if sess is None:
             detail = _session_errors.get(actual_model)
             raise RuntimeError(f"Could not initialize model '{actual_model}'" + (f": {detail}" if detail else ""))
-        kwargs["session"] = sess
-
-        # Pass PIL image to rembg
-        cutout = remove(input_pil, **kwargs)
+        cutout = remove(input_pil, session=sess, **remove_opts)
     except Exception as e:
-        # Fallback: simple contrast/alpha fallback if model fails
         return jsonify({"ok": False, "error": f"Inference error: {str(e)}"}), 500
 
-    # Post-process matte
-    refined = apply_matte_refinements(
+    final_img, mask_img = _finalize_cutout(
         cutout,
+        target_mode=target_mode,
+        output_format=output_format,
+        bgcolor=bgcolor,
         threshold=threshold,
         erosion=erosion,
         feather=feather,
         despill=despill,
+        only_mask=remove_opts["only_mask"],
     )
-
-    alpha_channel = refined.split()[3]
-    mask_img = Image.merge("RGB", (alpha_channel, alpha_channel, alpha_channel))
-
-    # Target Mode Compositing
-    if output_format == "mask" or target_mode == "mask":
-        final_img = mask_img
-    elif target_mode in ("color", "composite"):
-        rgb_color = hex_to_rgb(bgcolor)
-        bg = Image.new("RGBA", refined.size, rgb_color + (255,))
-        final_img = Image.alpha_composite(bg, refined)
-    else:  # transparent or default
-        final_img = refined
 
     t_ms = int((time.time() - t0) * 1000)
 
@@ -669,18 +808,20 @@ def start_batch():
             if not items:
                 cleanup_staging()
                 return jsonify({"ok": False, "error": "No supported image files were uploaded"}), 400
-        model_name = data.get("model", "birefnet-general")
-        target_mode = data.get("target_mode", "transparent")
-        bgcolor = data.get("bgcolor", "#0F131C")
-        output_format = str(data.get("format", "png")).lower()
+        opts = data.get("options") if isinstance(data.get("options"), dict) else data
+        model_name = opts.get("model", "birefnet-general")
+        target_mode = opts.get("target_mode", "transparent")
+        bgcolor = opts.get("bgcolor", "#0F131C")
+        output_format = str(opts.get("format", "png")).lower()
         try:
-            threshold = float(data.get("threshold", 0.85))
-            erosion = float(data.get("erosion", -0.5))
-            feather = float(data.get("feather", 1.5))
-        except (TypeError, ValueError):
+            threshold = float(opts.get("threshold", 0.85))
+            erosion = float(opts.get("erosion", -0.5))
+            feather = float(opts.get("feather", 1.5))
+            remove_opts = _parse_rembg_options(opts)
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
             cleanup_staging()
-            return jsonify({"ok": False, "error": "threshold, erosion, and feather must be numbers"}), 400
-        despill = bool(data.get("despill", True))
+            return jsonify({"ok": False, "error": f"Invalid batch options: {exc}"}), 400
+        despill = bool(opts.get("despill", True))
 
         if not items:
             # Auto-populate from input dir
@@ -743,17 +884,18 @@ def start_batch():
                     try:
                         with Image.open(full_in) as raw:
                             img = raw.convert("RGBA")
-                        cutout = remove(img, session=sess)
-                        refined = apply_matte_refinements(cutout, threshold, erosion, feather, despill)
-
-                        if target_mode == "mask" or output_format == "mask":
-                            alpha = refined.getchannel("A")
-                            res = Image.merge("RGB", (alpha, alpha, alpha))
-                        elif target_mode in ("color", "composite"):
-                            bg = Image.new("RGBA", refined.size, hex_to_rgb(bgcolor) + (255,))
-                            res = Image.alpha_composite(bg, refined)
-                        else:
-                            res = refined
+                        cutout = remove(img, session=sess, **remove_opts)
+                        res, _ = _finalize_cutout(
+                            cutout,
+                            target_mode=target_mode,
+                            output_format=output_format,
+                            bgcolor=bgcolor,
+                            threshold=threshold,
+                            erosion=erosion,
+                            feather=feather,
+                            despill=despill,
+                            only_mask=remove_opts["only_mask"],
+                        )
 
                         stem = os.path.splitext(fname)[0]
                         out_ext = "webp" if output_format == "webp" and target_mode != "transparent" else "png"

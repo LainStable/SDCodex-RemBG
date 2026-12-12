@@ -342,8 +342,80 @@ tailwind.config = { darkMode: "class", theme: { extend: { colors: {
           </div>
         </div>
 
-        <!-- SECTION 4: MATTE FINE TUNING -->
+        <!-- SECTION 4: REMBG & MATTE OPTIONS -->
         <div class="space-y-2.5">
+          <span class="uppercase tracking-wider font-semibold text-white text-[11px] block">RemBG Options</span>
+
+          <label class="flex items-center justify-between cursor-pointer pt-0.5">
+            <span class="text-outline text-[11px]">Alpha matting</span>
+            <input id="chk-alpha-matting" type="checkbox" class="rounded border-outline-variant bg-surface-container text-badge-checkpoint focus:ring-0 w-4 h-4 accent-[#6366f1]"/>
+          </label>
+
+          <!-- Foreground threshold -->
+          <div>
+            <div class="flex justify-between items-center text-[11px] mb-1">
+              <span class="text-outline">Foreground threshold</span>
+              <span id="val-fg-thresh" class="text-white font-semibold">240</span>
+            </div>
+            <input id="range-fg-thresh" type="range" min="0" max="255" step="1" value="240" class="w-full accent-badge-checkpoint h-1.5 bg-surface-container-lowest rounded-lg cursor-pointer"/>
+          </div>
+
+          <!-- Background threshold -->
+          <div>
+            <div class="flex justify-between items-center text-[11px] mb-1">
+              <span class="text-outline">Background threshold</span>
+              <span id="val-bg-thresh" class="text-white font-semibold">10</span>
+            </div>
+            <input id="range-bg-thresh" type="range" min="0" max="255" step="1" value="10" class="w-full accent-badge-checkpoint h-1.5 bg-surface-container-lowest rounded-lg cursor-pointer"/>
+          </div>
+
+          <!-- Erosion size -->
+          <div>
+            <div class="flex justify-between items-center text-[11px] mb-1">
+              <span class="text-outline">Erosion size</span>
+              <span id="val-erode-size" class="text-white font-semibold">10</span>
+            </div>
+            <input id="range-erode-size" type="range" min="0" max="255" step="1" value="10" class="w-full accent-badge-checkpoint h-1.5 bg-surface-container-lowest rounded-lg cursor-pointer"/>
+          </div>
+
+          <label class="flex items-center justify-between cursor-pointer pt-0.5">
+            <span class="text-outline text-[11px]">Only mask</span>
+            <input id="chk-only-mask" type="checkbox" class="rounded border-outline-variant bg-surface-container text-badge-checkpoint focus:ring-0 w-4 h-4 accent-[#6366f1]"/>
+          </label>
+
+          <label class="flex items-center justify-between cursor-pointer">
+            <span class="text-outline text-[11px]">Post process mask</span>
+            <input id="chk-post-process-mask" type="checkbox" class="rounded border-outline-variant bg-surface-container text-badge-checkpoint focus:ring-0 w-4 h-4 accent-[#6366f1]"/>
+          </label>
+
+          <label class="flex items-center justify-between cursor-pointer">
+            <span class="text-outline text-[11px]">Decontaminate edges</span>
+            <input id="chk-decontaminate" type="checkbox" class="rounded border-outline-variant bg-surface-container text-badge-checkpoint focus:ring-0 w-4 h-4 accent-[#6366f1]"/>
+          </label>
+
+          <label class="flex items-center justify-between cursor-pointer">
+            <span class="text-outline text-[11px]">ViTMatte edge refinement</span>
+            <input id="chk-vitmatte" type="checkbox" class="rounded border-outline-variant bg-surface-container text-badge-checkpoint focus:ring-0 w-4 h-4 accent-[#6366f1]"/>
+          </label>
+
+          <div id="vitmatte-model-wrap" class="hidden">
+            <label class="text-[10px] text-outline block mb-1">ViTMatte model</label>
+            <select id="select-vitmatte-model" class="w-full py-1 px-2 text-[11px] rounded bg-surface-container-high border border-outline-variant/40 text-white focus:outline-none focus:border-badge-checkpoint">
+              <option value="small-distinctions-646" selected>small-distinctions-646 (default)</option>
+              <option value="small-composition-1k">small-composition-1k</option>
+              <option value="base-distinctions-646">base-distinctions-646</option>
+              <option value="base-composition-1k">base-composition-1k</option>
+            </select>
+          </div>
+
+          <div>
+            <label class="text-[10px] text-outline block mb-1">Arguments</label>
+            <input id="input-arguments" type="text" placeholder="e.g. putalpha=True" class="w-full py-1 px-2 text-[11px] bg-surface-container-high border border-outline-variant/40 rounded text-white placeholder:text-outline/60 focus:outline-none focus:border-badge-checkpoint"/>
+          </div>
+        </div>
+
+        <!-- SECTION 4B: MATTE FINE TUNING -->
+        <div class="space-y-2.5 pt-1 border-t border-outline-variant/20">
           <span class="uppercase tracking-wider font-semibold text-white text-[11px] block">Matte Fine Tuning</span>
           
           <!-- Threshold -->
@@ -352,7 +424,7 @@ tailwind.config = { darkMode: "class", theme: { extend: { colors: {
               <span class="text-outline">Alpha Threshold</span>
               <span id="val-thresh" class="text-white font-semibold">0.85</span>
             </div>
-            <input id="range-thresh" type="range" min="0.1" max="1.0" step="0.01" value="0.85" class="w-full accent-badge-checkpoint h-1.5 bg-surface-container-lowest rounded-lg cursor-pointer"/>
+            <input id="range-thresh" type="range" min="0" max="1.0" step="0.01" value="0.85" class="w-full accent-badge-checkpoint h-1.5 bg-surface-container-lowest rounded-lg cursor-pointer"/>
           </div>
 
           <!-- Edge Erosion / Expansion -->
@@ -480,6 +552,20 @@ tailwind.config = { darkMode: "class", theme: { extend: { colors: {
     targetComp: document.getElementById('target-composite'),
     targetMask: document.getElementById('target-mask'),
     inputHex: document.getElementById('input-hex'),
+    chkAlphaMatting: document.getElementById('chk-alpha-matting'),
+    rangeFgThresh: document.getElementById('range-fg-thresh'),
+    valFgThresh: document.getElementById('val-fg-thresh'),
+    rangeBgThresh: document.getElementById('range-bg-thresh'),
+    valBgThresh: document.getElementById('val-bg-thresh'),
+    rangeErodeSize: document.getElementById('range-erode-size'),
+    valErodeSize: document.getElementById('val-erode-size'),
+    chkOnlyMask: document.getElementById('chk-only-mask'),
+    chkPostProcessMask: document.getElementById('chk-post-process-mask'),
+    chkDecontaminate: document.getElementById('chk-decontaminate'),
+    chkVitmatte: document.getElementById('chk-vitmatte'),
+    vitmatteModelWrap: document.getElementById('vitmatte-model-wrap'),
+    selectVitmatteModel: document.getElementById('select-vitmatte-model'),
+    inputArguments: document.getElementById('input-arguments'),
     rangeThresh: document.getElementById('range-thresh'),
     valThresh: document.getElementById('val-thresh'),
     rangeErosion: document.getElementById('range-erosion'),
@@ -772,6 +858,32 @@ tailwind.config = { darkMode: "class", theme: { extend: { colors: {
     reader.readAsDataURL(file);
   }
 
+  function collectProcessingOptions() {
+    const opts = {
+      model: dom.selectModel.value,
+      target_mode: currentTargetMode,
+      bgcolor: dom.inputHex.value,
+      format: currentFormat,
+      threshold: parseFloat(dom.rangeThresh.value),
+      erosion: parseFloat(dom.rangeErosion.value),
+      feather: parseFloat(dom.rangeFeather.value),
+      despill: dom.chkDespill.checked,
+      alpha_matting: dom.chkAlphaMatting.checked,
+      alpha_matting_foreground_threshold: parseInt(dom.rangeFgThresh.value, 10),
+      alpha_matting_background_threshold: parseInt(dom.rangeBgThresh.value, 10),
+      alpha_matting_erode_size: parseInt(dom.rangeErodeSize.value, 10),
+      only_mask: dom.chkOnlyMask.checked,
+      post_process_mask: dom.chkPostProcessMask.checked,
+      decontaminate: dom.chkDecontaminate.checked,
+      vitmatte: dom.chkVitmatte.checked,
+      arguments: dom.inputArguments.value.trim(),
+    };
+    if (opts.vitmatte) {
+      opts.vitmatte_model = dom.selectVitmatteModel.value;
+    }
+    return opts;
+  }
+
   async function processActiveImage() {
     if (!currentOrigUrl) {
       notify('Please select or upload an image first.', true);
@@ -785,14 +897,7 @@ tailwind.config = { darkMode: "class", theme: { extend: { colors: {
 
     const payload = {
       image: currentOrigUrl,
-      model: dom.selectModel.value,
-      target_mode: currentTargetMode,
-      bgcolor: dom.inputHex.value,
-      format: currentFormat,
-      threshold: parseFloat(dom.rangeThresh.value),
-      erosion: parseFloat(dom.rangeErosion.value),
-      feather: parseFloat(dom.rangeFeather.value),
-      despill: dom.chkDespill.checked,
+      ...collectProcessingOptions(),
       save: true,
     };
 
@@ -1060,6 +1165,18 @@ tailwind.config = { darkMode: "class", theme: { extend: { colors: {
   });
 
   // Sliders
+  dom.rangeFgThresh.addEventListener('input', (e) => {
+    dom.valFgThresh.textContent = e.target.value;
+  });
+  dom.rangeBgThresh.addEventListener('input', (e) => {
+    dom.valBgThresh.textContent = e.target.value;
+  });
+  dom.rangeErodeSize.addEventListener('input', (e) => {
+    dom.valErodeSize.textContent = e.target.value;
+  });
+  dom.chkVitmatte.addEventListener('change', () => {
+    dom.vitmatteModelWrap.classList.toggle('hidden', !dom.chkVitmatte.checked);
+  });
   dom.rangeThresh.addEventListener('input', (e) => {
     dom.valThresh.textContent = e.target.value;
   });
@@ -1119,16 +1236,7 @@ tailwind.config = { darkMode: "class", theme: { extend: { colors: {
     if (!confirmed) return;
     dom.btnCommitBatch.disabled = true;
     try {
-      const options = {
-        model: dom.selectModel.value,
-        target_mode: currentTargetMode,
-        bgcolor: dom.inputHex.value,
-        format: currentFormat,
-        threshold: parseFloat(dom.rangeThresh.value),
-        erosion: parseFloat(dom.rangeErosion.value),
-        feather: parseFloat(dom.rangeFeather.value),
-        despill: dom.chkDespill.checked,
-      };
+      const options = collectProcessingOptions();
 
       // Stage the files one request at a time. Uploading them all in a single
       // multipart body is what a proxy in front of the app rejects with a

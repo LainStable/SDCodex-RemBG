@@ -2,6 +2,7 @@
 
 import ast
 import base64
+import gc
 import io
 import json
 import logging
@@ -51,6 +52,10 @@ _session_errors = {}
 _model_cache_warning = ""
 _session_lock = threading.Lock()
 _onnx_runtime_preloaded = False
+_last_activity = time.monotonic()
+_active_inference = 0
+_reaper_started = False
+DEFAULT_IDLE_UNLOAD_SECONDS = 300.0
 
 # Batch state
 _batch_lock = threading.Lock()
@@ -192,6 +197,62 @@ def _fallback_cache_dir():
     return ""
 
 
+def _idle_unload_seconds():
+    raw = os.environ.get("REMBG_IDLE_UNLOAD_SECONDS", "")
+    try:
+        val = float(raw)
+        return max(1.0, val) if val > 0 else DEFAULT_IDLE_UNLOAD_SECONDS
+    except (TypeError, ValueError):
+        return DEFAULT_IDLE_UNLOAD_SECONDS
+
+
+def _touch_activity():
+    global _last_activity
+    _last_activity = time.monotonic()
+
+
+def unload_idle_sessions(force=False):
+    """Release cached ONNX model sessions after idle timeout when no work is active."""
+    with _session_lock:
+        if not force:
+            if _active_inference > 0 or _batch_status.get("running"):
+                return False
+            if time.monotonic() - _last_activity < _idle_unload_seconds():
+                return False
+        had_sessions = bool(_sessions)
+        _sessions.clear()
+        try:
+            import sys
+            matting_mod = sys.modules.get("rembg.matting")
+            if matting_mod is not None and getattr(matting_mod, "_sessions", None):
+                had_sessions = True
+                matting_mod._sessions.clear()
+        except Exception:
+            pass
+    if had_sessions:
+        gc.collect()
+        logger.info("Unloaded idle RemBG model session(s) after inactivity")
+    return had_sessions
+
+
+def _ensure_idle_reaper():
+    global _reaper_started
+    if _reaper_started:
+        return
+    _reaper_started = True
+
+    def _reaper_loop():
+        while True:
+            interval = min(30.0, max(0.5, _idle_unload_seconds() / 2.0))
+            time.sleep(interval)
+            try:
+                unload_idle_sessions()
+            except Exception:
+                logger.exception("RemBG idle session reaper error")
+
+    threading.Thread(target=_reaper_loop, daemon=True, name="rembg-idle-reaper").start()
+
+
 def get_model_session(model_name):
     """Retrieve or initialize a cached rembg model session."""
     name = (model_name or "birefnet-general").strip().lower()
@@ -208,6 +269,8 @@ def get_model_session(model_name):
     target_name = alias_map.get(name, name)
 
     with _session_lock:
+        _touch_activity()
+        _ensure_idle_reaper()
         if target_name in _sessions:
             return _sessions[target_name], target_name
         try:
@@ -218,6 +281,7 @@ def get_model_session(model_name):
             _log_session_providers(target_name, sess)
             _sessions[target_name] = sess
             _session_errors.pop(target_name, None)
+            _touch_activity()
             return sess, target_name
         except Exception as exc:
             # The model volume may simply be full. Retry once against a local
@@ -488,6 +552,8 @@ def _device_status():
 
 @rembg_bp.get("/status")
 def rembg_status():
+    if request.args.get("active") in ("1", "true", "yes"):
+        _touch_activity()
     dev = _device_status()
     try:
         import rembg  # noqa: F401
@@ -595,6 +661,10 @@ def process_image():
         return jsonify({"ok": False, "error": f"Invalid RemBG options: {exc}"}), 400
 
     # Neural Background Removal
+    global _active_inference
+    with _session_lock:
+        _active_inference += 1
+    _touch_activity()
     try:
         from rembg import remove
         sess, actual_model = get_model_session(model_name)
@@ -604,6 +674,10 @@ def process_image():
         cutout = remove(input_pil, session=sess, **remove_opts)
     except Exception as e:
         return jsonify({"ok": False, "error": f"Inference error: {str(e)}"}), 500
+    finally:
+        with _session_lock:
+            _active_inference = max(0, _active_inference - 1)
+        _touch_activity()
 
     final_img, mask_img = _finalize_cutout(
         cutout,
@@ -718,6 +792,7 @@ def _clear_staging_dir(keep=()):
 @rembg_bp.post("/batch/stage")
 def stage_batch_file():
     """Accept one image for a later batch and return where it was staged."""
+    _touch_activity()
     app = current_app._get_current_object()
     name = ""
     image_bytes = None
@@ -891,6 +966,7 @@ def start_batch():
                         continue
                     fname = uploaded_name or os.path.basename(full_in)
                     _batch_status["current_file"] = fname
+                    _touch_activity()
 
                     try:
                         with Image.open(full_in) as raw:

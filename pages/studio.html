@@ -664,9 +664,10 @@ tailwind.config = { darkMode: "class", theme: { extend: { colors: {
   dom.selectModel.addEventListener('change', updateModelSource);
   updateModelSource();
 
-  async function loadStatus(refreshOnly = false) {
+  async function loadStatus(refreshOnly = false, hasWork = false) {
     try {
-      const res = await fetch('/rembg/api/status', { cache: 'no-store' });
+      const url = hasWork ? '/rembg/api/status?active=1' : '/rembg/api/status';
+      const res = await fetch(url, { cache: 'no-store' });
       const d = await parseApiJson(res, 'Status check');
       if (!res.ok) throw new Error(d.error || `Status request failed (HTTP ${res.status})`);
       dom.telEngine.textContent = d.engine || 'RemBG';
@@ -1472,6 +1473,10 @@ tailwind.config = { darkMode: "class", theme: { extend: { colors: {
   loadStatus();
   renderBatchQueue();
   startBatchPolling();
+  window.setInterval(() => {
+    const hasWork = Boolean(currentOrigUrl || batchFiles.length > 0);
+    void loadStatus(true, hasWork);
+  }, 60000);
 })();
 </script>
 </body>
